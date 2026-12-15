@@ -1,8 +1,13 @@
 name: Vigilar Booksy
 on:
   schedule:
-  - cron: "2-59/5 * * * *"
+    - cron: "2-59/5 * * * *"
   workflow_dispatch:
+    inputs:
+      prueba:
+        description: "Enviar mensaje de prueba a Telegram"
+        type: boolean
+        default: false
 concurrency:
   group: vigilar
 jobs:
@@ -27,7 +32,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
           CAPTURA_JSON: ${{ secrets.CAPTURA_JSON }}
-          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+          MANUAL: ${{ inputs.prueba }}
         run: python booksy_avisador.py unavez
       - uses: actions/cache/save@v4
         if: always()
