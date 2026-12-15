@@ -71,6 +71,52 @@ def ahora_madrid():
         return datetime.now()
 
 
+MOSTRAR_DEBUG = True   # anade al aviso un trozo de la respuesta de Booksy (para afinar)
+DETALLES = {}
+DEBUG = {}
+GENERICAS = {"timeslots", "time_slots", "slots", "data", "result", "results", "items"}
+
+
+def extraer_detalle(nodo, ruta=None, res=None, en_lista=False):
+    """Devuelve {hora: texto} con los datos que acompanan a cada hora (peluquero, etc.)."""
+    if res is None:
+        res = {}
+    ruta = ruta or []
+    if isinstance(nodo, dict):
+        for k, v in nodo.items():
+            extraer_detalle(v, ruta + [(str(k), nodo)], res)
+    elif isinstance(nodo, list):
+        for v in nodo:
+            extraer_detalle(v, ruta, res, True)
+    elif isinstance(nodo, str):
+        m = HORA_RE.match(nodo.strip())
+        if not m:
+            return res
+        h = m.group(1).zfill(5)
+        datos = []
+        if ruta and en_lista:
+            for k, _ in ruta:
+                if not DATE_RE.fullmatch(k) and k.lower() not in GENERICAS:
+                    datos.append(f"clave={k}")
+        elif ruta:
+            clave, padre = ruta[-1]
+            for k, v in padre.items():
+                if k == clave or isinstance(v, (dict, list)) or v is None:
+                    continue
+                sv = str(v)
+                if DATE_RE.search(sv) or HORA_RE.match(sv.strip()):
+                    continue
+                datos.append(f"{k}={sv}")
+            for k, _ in ruta[:-1]:
+                if not DATE_RE.fullmatch(k) and k.lower() not in GENERICAS:
+                    datos.append(f"clave={k}")
+        res.setdefault(h, [])
+        for d in datos:
+            if d not in res[h]:
+                res[h].append(d)
+    return res
+
+
 def firma(metodo, url, body):
     return DATE_RE.sub("DATE", f"{metodo}|{url}|{body or ''}")
 
@@ -186,7 +232,11 @@ def consultar_dia(plantilla, dia):
     if r.status_code in (400, 404, 422):
         return None  # esta peticion no sirve para este dia
     r.raise_for_status()
-    return set(extraer_huecos(r.json()))
+    data = r.json()
+    det = extraer_detalle(data)
+    if det:
+        DEBUG[ds] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))[:350]
+    return {h: "; ".join(v) for h, v in det.items()}
 
 
 def revisar(resumen=False):
@@ -205,10 +255,13 @@ def revisar(resumen=False):
                 mal[i] += 1
                 continue
             ok[i] += 1
-            for h in horas:
+            for h, detalle in horas.items():
                 if dia == hoy and h <= ahora:
                     continue
-                encontrados.add(f"{dia.isoformat()} {h}")
+                clave = f"{dia.isoformat()} {h}"
+                encontrados.add(clave)
+                if detalle:
+                    DETALLES[clave] = detalle
         time.sleep(1)
     if resumen:
         print("Resumen por peticion (dias aceptados / dias rechazados):")
@@ -226,12 +279,18 @@ def formato(huecos):
     por_dia = {}
     for s in sorted(huecos):
         d, h = s.split(" ")
-        por_dia.setdefault(d, []).append(h)
+        por_dia.setdefault(d, []).append((h, DETALLES.get(s)))
     lineas = ["🔔 Hueco libre en Daniel Caceres"]
     for d, hs in por_dia.items():
         f = datetime.strptime(d, "%Y-%m-%d").strftime("%d/%m")
-        lineas.append(f"{f}: {', '.join(hs)}")
+        texto = ", ".join(f"{h} ({det})" if det else h for h, det in hs)
+        lineas.append(f"{f}: {texto}")
     lineas.append(NEGOCIO_URL)
+    if MOSTRAR_DEBUG:
+        for d in por_dia:
+            if d in DEBUG:
+                lineas.append(f"datos {d}: {DEBUG[d]}")
+                break
     return "\n".join(lineas)
 
 
