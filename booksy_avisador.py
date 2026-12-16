@@ -218,13 +218,24 @@ def consultar_dia(plantilla, dia):
     ds = dia.isoformat()
     url = DATE_RE.sub(ds, plantilla["url"])
     body = DATE_RE.sub(ds, plantilla["body"]) if plantilla["body"] else None
-    r = requests.request(
-        plantilla["method"],
-        url,
-        headers=plantilla["headers"],
-        data=body.encode("utf-8") if body else None,
-        timeout=20,
-    )
+    for intento in range(2):  # un reintento ante fallos puntuales
+        try:
+            r = requests.request(
+                plantilla["method"],
+                url,
+                headers=plantilla["headers"],
+                data=body.encode("utf-8") if body else None,
+                timeout=20,
+            )
+        except requests.RequestException:
+            if intento == 1:
+                raise
+            time.sleep(5)
+            continue
+        if intento == 0 and (r.status_code in (401, 403, 429) or r.status_code >= 500):
+            time.sleep(5)
+            continue
+        break
     if r.status_code in (401, 403):
         raise PermissionError(
             f"Booksy rechazo la peticion ({r.status_code}). Hay que repetir 'capturar'."
@@ -393,6 +404,13 @@ def vigilar():
 
 
 # ---------- modo unavez (GitHub Actions) ----------
+def leer_fallos():
+    try:
+        return int(FALLO.read_text().strip())
+    except Exception:
+        return 0
+
+
 def unavez():
     comprobar_config()
     if ahora_madrid().date() > FECHA_FIN:
@@ -405,16 +423,20 @@ def unavez():
     try:
         actuales = revisar()
     except Exception as e:
-        print("error en la revision:", type(e).__name__)
-        if not FALLO.exists():
+        n = leer_fallos() + 1
+        FALLO.write_text(str(n))
+        print("error en la revision:", type(e).__name__, "| seguidos:", n)
+        # Avisa al 3.o fallo seguido (unos 15 min) y luego cada 24 (unas 2 h)
+        if n == 3 or (n > 3 and n % 24 == 0):
             try:
-                telegram(f"⚠️ La vigilancia en la nube falla: {e}. Repite 'capturar' y actualiza el secreto CAPTURA_JSON.")
+                telegram(f"⚠️ La vigilancia en la nube lleva {n} fallos seguidos: {e}. Si sigue asi, repite 'capturar' y actualiza el secreto CAPTURA_JSON.")
             except Exception:
                 print("no se pudo avisar por Telegram")
-            FALLO.write_text("1")
         return
+    n = leer_fallos()
     if FALLO.exists():
         FALLO.unlink()
+    if n >= 3:
         telegram("✅ La vigilancia en la nube vuelve a funcionar.")
     nuevos = actuales - cargar_estado()
     if nuevos:
