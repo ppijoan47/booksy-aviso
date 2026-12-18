@@ -71,7 +71,7 @@ def ahora_madrid():
         return datetime.now()
 
 
-MOSTRAR_DEBUG = True   # anade al aviso un trozo de la respuesta de Booksy (para afinar)
+MOSTRAR_DEBUG = False  # anade al aviso un trozo de la respuesta de Booksy (para afinar)
 DETALLES = {}
 DEBUG = {}
 GENERICAS = {"timeslots", "time_slots", "slots", "data", "result", "results", "items"}
@@ -148,17 +148,22 @@ def cargar_plantillas():
         for p in plantillas
         if re.search(r"time_?slots?", p["url"].lower()) and "change" not in p["url"].lower()
     ]
-    return horarios or plantillas
+    base = horarios or plantillas
+    con_nombre = [p for p in base if p.get("peluquero")]
+    return con_nombre or base
 
 
 # ---------- modo capturar ----------
 def capturar():
     from playwright.sync_api import sync_playwright
 
+    nombre = " ".join(sys.argv[2:]).strip() or None
     plantillas = {}
     if CAPTURA.exists():
         for t in json.loads(CAPTURA.read_text(encoding="utf-8")):
             plantillas[firma(t["method"], t["url"], t["body"])] = t
+    if nombre:
+        print(f"Capturando para el peluquero: {nombre}")
 
     def on_response(resp):
         try:
@@ -178,12 +183,15 @@ def capturar():
                 if k.lower() not in HEADERS_EXCLUIDOS and not k.startswith(":")
             }
             n = len(set(extraer_huecos(data)))
-            plantillas[firma(req.method, url, body)] = {
+            nueva = {
                 "method": req.method,
                 "url": url,
                 "body": body,
                 "headers": headers,
             }
+            if nombre:
+                nueva["peluquero"] = nombre
+            plantillas[firma(req.method, url, body)] = nueva
             print(f"  capturada: {req.method} {url[:90]}  ({n} horas en la respuesta)")
         except Exception as e:
             print(f"  (aviso al capturar: {e})")
@@ -247,7 +255,7 @@ def consultar_dia(plantilla, dia):
     det = extraer_detalle(data)
     if det:
         DEBUG[ds] = json.dumps(data, ensure_ascii=False, separators=(",", ":"))[:350]
-    return {h: "; ".join(v) for h, v in det.items()}
+    return {h: plantilla.get("peluquero", "") for h in det}
 
 
 def revisar(resumen=False):
@@ -256,6 +264,8 @@ def revisar(resumen=False):
     hoy = t.date()
     ahora = t.strftime("%H:%M")
     encontrados = set()
+    DETALLES.clear()
+    DEBUG.clear()
     ok = [0] * len(plantillas)
     mal = [0] * len(plantillas)
     for n in range((FECHA_FIN - hoy).days + 1):
@@ -272,7 +282,9 @@ def revisar(resumen=False):
                 clave = f"{dia.isoformat()} {h}"
                 encontrados.add(clave)
                 if detalle:
-                    DETALLES[clave] = detalle
+                    nombres = set(DETALLES.get(clave, "").split(", ")) - {""}
+                    nombres.add(detalle)
+                    DETALLES[clave] = ", ".join(sorted(nombres))
         time.sleep(1)
     if resumen:
         print("Resumen por peticion (dias aceptados / dias rechazados):")
